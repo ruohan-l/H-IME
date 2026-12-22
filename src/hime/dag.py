@@ -9,6 +9,7 @@ import numpy as np
 from scipy.special import expit as sigmoid
 import scipy.linalg as slin
 import scipy.optimize as sopt
+from .ols import fit_ols
 
 
 def _notears_constrained(
@@ -107,7 +108,7 @@ def _notears_constrained(
             elif m0 > 0 and h0_inf_new > max(0.25 * h0_inf, 1e-8):
                 rho0 *= 10.0
                 if rho0 > rho_max:
-                    raise RuntimeError(f"rho0={rho0}, h0_inf_new={h0_inf_new}, "f"h_new={h_new}, h_tol={h_tol}")
+                    raise RuntimeError("Hierarchy constraint penalty exceeded rho_max; try a different lambda1 or threshold.")
                 increased = True
 
             if increased and rho < rho_max:
@@ -146,49 +147,86 @@ def build_hierarchy_mask(q: int, p: int):
 def _refit_xm_dag(C, X, M, W):
     """Refit selected child-parent regressions using the original OLS procedure."""
     data = np.hstack([X, M])
-    t = C.shape[1]
     parents_mask = np.abs(W) > 1e-8  # legacy, numerical zero tolerance
     B = np.zeros_like(W.T)
     for k in range(data.shape[1]):
         parents = np.where(parents_mask[:, k])[0]
         design = np.hstack([C, data[:, parents]])
         if parents.size:
-            coef, *_ = np.linalg.lstsq(design, data[:, k], rcond=None)
-            B[k, parents] = coef[t:]
+            fit = fit_ols(design, data[:, k])
+            B[k, parents] = fit.slopes[-len(parents):]
     return B
 
 
-def _estimate_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
-                     max_iter=100, h_tol=1e-8, rho_max=1e16):
-    """Residualize, learn constrained graph, threshold, and OLS-refit X/M."""
+def _learn_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
+                  max_iter=100, h_tol=1e-8, rho_max=1e16):
+    """Residualize and learn thresholded parent-by-child weights (no refit)."""
     data = np.hstack([X, M])
-    residuals = np.empty_like(data)
+    # Explicit intercept for E(Z | C); stable C-contiguous memory layout.
+    residuals = np.empty(data.shape, dtype=float, order="C")
     for k in range(data.shape[1]):
-        coef, *_ = np.linalg.lstsq(C, data[:, k], rcond=None)
-        residuals[:, k] = data[:, k] - C @ coef
+        residuals[:, k] = fit_ols(C, data[:, k]).residuals
     W = _notears_constrained(
         residuals, lambda1, "l2", max_iter=max_iter, h_tol=h_tol,
         rho_max=rho_max, w_threshold=dag_threshold,
         mask_forbid=build_hierarchy_mask(X.shape[1], M.shape[1])
     )
+    return W
+
+
+def _estimate_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
+                     max_iter=100, h_tol=1e-8, rho_max=1e16):
+    """Backward-compatible same-scale X/M graph estimation."""
+    W = _learn_xm_dag(C, X, M, lambda1=lambda1,
+                      dag_threshold=dag_threshold, max_iter=max_iter,
+                      h_tol=h_tol, rho_max=rho_max)
     return _refit_xm_dag(C, X, M, W)
 
 
 def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
-                 max_iter=100, h_tol=1e-8, rho_max=1e16):
-    """Return H-IME weighted graph ordered [X, M, Y], B[child, parent].
+                 max_iter=100, h_tol=1e-8, rho_max=1e16,
+                 learning_data=None, dag_support=None, return_support=False):
+    """Return the original-scale weighted graph B[child, parent].
 
-    Inputs must be validated 2-D arrays, with no intercept column in C.
-    Y is an outcome sink fit by OLS on C, X and M, not by NOTEARS.
+    C, X, M, Y are original analysis-scale arrays.
+    learning_data is a separate (C, X, M) tuple for NOTEARS only.
+    dag_support, when supplied, is an already selected binary X/M
+    parent mask in child-by-parent orientation; no learning is performed.
+    Result support records selected X/M parents independently of refitted
+    coefficient magnitudes; the outcome regression includes all X/M.
     """
-    B_XM = _estimate_xm_dag(C, X, M, lambda1=lambda1,
-                            dag_threshold=dag_threshold, max_iter=max_iter,
-                            h_tol=h_tol, rho_max=rho_max)
+    q, p = X.shape[1], M.shape[1]
+    d = q + p
+    forbidden = build_hierarchy_mask(q, p).T
+    if dag_support is None:
+        learn_C, learn_X, learn_M = ((C, X, M) if learning_data is None
+                                    else learning_data)
+        W = _learn_xm_dag(learn_C, learn_X, learn_M, lambda1=lambda1,
+                          dag_threshold=dag_threshold, max_iter=max_iter,
+                          h_tol=h_tol, rho_max=rho_max)
+        support_xm = (np.abs(W.T) > 1e-8)
+    else:
+        supplied = np.asarray(dag_support)
+        if supplied.shape != (d, d) or not np.isin(supplied, [0, 1]).all():
+            raise ValueError("dag_support must be a binary (q+p) x (q+p) matrix")
+        support_xm = supplied.astype(bool)
+        W = support_xm.T.astype(float)
+    if np.any(support_xm & forbidden):
+        raise ValueError("dag_support violates the exposure/mediator hierarchy or contains self-loops")
+    if not is_acyclic(support_xm):
+        raise RuntimeError("Estimated or supplied X/M graph is cyclic; check dag_support or increase dag_threshold")
+
+    # Crucial: these regressions NEVER use learning_data. The learned
+    # parent mask fixes structure, and OLS uses the user's estimation scale.
+    B_XM = _refit_xm_dag(C, X, M, W)
     data = np.hstack([X, M])
-    coef, *_ = np.linalg.lstsq(np.hstack([C, data]), Y.reshape(-1,1), rcond=None)
-    d = data.shape[1]
-    return np.block([[B_XM, np.zeros((d,1))],
-                     [coef[-d:].reshape(1,d), np.zeros((1,1))]])
+    outcome_fit = fit_ols(np.column_stack([C, data]), Y)
+    B = np.block([[B_XM, np.zeros((d, 1))],
+                  [outcome_fit.slopes[-d:].reshape(1, d), np.zeros((1, 1))]])
+    support = np.zeros((d + 1, d + 1), dtype=bool)
+    support[:d, :d] = support_xm
+    support[d, :d] = True
+    return (B, support) if return_support else B
 
 
 def is_acyclic(B, tol=1e-12):

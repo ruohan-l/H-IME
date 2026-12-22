@@ -1,4 +1,3 @@
-import importlib.util
 import os
 from pathlib import Path
 import tempfile
@@ -64,33 +63,33 @@ class TestHIME(unittest.TestCase):
             HIME().fit(self.X,self.M,self.Y,np.ones((len(self.X),1)))
 
     def test_threshold_and_alpha(self):
-        m=HIME(dag_threshold=10,alpha=.10,center_data=True).fit(self.X,self.M,self.Y,None)
+        m=HIME(dag_threshold=10,alpha=.10).fit(self.X,self.M,self.Y,None)
         np.testing.assert_array_equal(m.adjacency_.to_numpy()[:-1,:-1],0)
         r=m.summary()
         self.assertTrue(np.isfinite(r["se"]).all())
 
-    def test_legacy_comparison(self):
-        p=Path(__file__).resolve().parents[1]/"research_reference"/"Simulation_IN_Lowdim_complete.py"
-        if not p.exists():
-            self.skipTest("Private reference code not present")
-        spec=importlib.util.spec_from_file_location("legacy_low",p)
-        ref=importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ref)
-        C,X,M,Y=self.C,self.X,self.M,self.Y
-        B=ref.Hongzhe_kc_B_T_est(C,X,M,Y,lambda1=.1,loss_type="l2",
-                                 max_iter=100,h_tol=1e-8,rho_max=1e16,
-                                 mask_forbid=ref.build_forbid_mask_XM(2,2))
-        np.testing.assert_allclose(self.model.adjacency_,B,rtol=1e-8,atol=1e-10)
-        functions={"Type I":(ref.cal_eta_ij,ref.cal_eta_ci),
-                   "Type II":(ref.cal_eta_ik,ref.cal_eta_ci_ik),
-                   "Type III":(ref.cal_eta_ikj,ref.cal_eta_ci_ikj)}
-        for r in self.model.summary().itertuples():
-            idx=tuple(int(x)-1 for x in r.effect.split("_")[1:])
-            est,ci=functions[r.type]
-            ans=est(C,X,M,Y,B,*idx)
-            lo,hi,se=ci(C,X,M,Y,ans,B,*idx)
-            np.testing.assert_allclose([r.estimate,r.se,r.ci_lower,r.ci_upper],
-                                       [ans[-1],se,lo,hi],rtol=1e-8,atol=1e-10)
+    def test_intercept_ols(self):
+        from hime.ols import fit_ols
+        rng=np.random.default_rng(9)
+        R=rng.normal(size=(200,3))+[50,-10,20]
+        y=2000+R@np.array([2.0,-3.0,1.2])+rng.normal(size=200)
+        fit=fit_ols(R,y)
+        expected=np.linalg.lstsq(R-R.mean(axis=0),y-y.mean(),rcond=None)[0]
+        np.testing.assert_allclose(fit.slopes,expected,atol=1e-10)
+        self.assertAlmostEqual(fit.intercept,y.mean()-R.mean(axis=0)@expected,places=9)
+        self.assertAlmostEqual(fit.residuals.mean(),0,places=9)
+        R0=R-R.mean(axis=0)
+        for k in range(R.shape[1]):
+            b,z=fit.coefficient_if(k)
+            e=np.eye(R.shape[1])[k]
+            z_ref=R0@np.linalg.solve(R0.T@R0/len(y),e)*fit.residuals
+            self.assertAlmostEqual(b,expected[k],places=9)
+            np.testing.assert_allclose(z,z_ref,atol=1e-8,rtol=1e-9)
+        no_intercept=np.linalg.lstsq(R,y,rcond=None)[0]
+        self.assertGreater(np.linalg.norm(no_intercept-fit.slopes),1.)
+        # Intercept-only regression is valid when no baseline C is supplied.
+        empty=fit_ols(np.empty((len(y),0)),y)
+        self.assertAlmostEqual(empty.intercept,y.mean(),places=9)
 
 if __name__=="__main__":
     unittest.main()

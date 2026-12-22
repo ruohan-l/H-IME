@@ -1,74 +1,81 @@
 # H-IME
 
-A research Python package for hierarchical individual mediation effect estimation with multiple exposures and mediators using hierarchy-constrained DAG learning under a linear structural equation model (LSEM).
+Hierarchical individual mediation effect estimation for multiple exposures and mediators under a linear structural equation model (LSEM).
 
-**Development version 0.1.0.** This repository is intended for private development and manuscript verification; a public PyPI release and licensing review are pending.
+**Private development version.** This update corrects the intercept handling of the earlier implementation. Do not interpret old and new results as interchangeable.
 
-## Installation (from a local clone)
+## Installation
 
+From a local clone:
 ```bash
 python -m pip install -e .
+python -m unittest discover -s tests -v
 ```
 
-## Usage
+## Analysis
+
+Pass complete-case, numeric inputs in the original intended analysis units. Do not supply a constant column. Binary/ordinal variables should be encoded before analysis. Use unique column names and matching pandas indices.
 
 ```python
 from hime import HIME
 
-# X: n x q continuous exposures; M: n x p continuous mediators
-# Y: n-vector (or n x 1), C: n x t baseline covariates (or None).
-model = HIME(dag_threshold=0.05, center_data=True)
-model.fit(X, M, Y, C)
-
+model = HIME(lambda1=0.1, dag_threshold=0.05,
+             standardize_dag=True)
+model.fit(X, M, Y, C)  # n x q, n x p, n-vector, n x t (or None)
 results = model.summary()
 results.to_csv("hime_effects.csv", index=False)
+model.graph_support_.iloc[:-1, :-1].astype(int).to_csv("xm_support.csv")
 model.adjacency_.to_csv("estimated_dag.csv")
-model.plot_heatmap(save_path="graph_heatmap.pdf")
-model.plot_dag(save_path="graph_dag.pdf")
+model.plot_heatmap(binary=True, save_path="graph_support.png")
+model.plot_dag(save_path="graph_dag.svg")
 ```
 
-Alternatively, run `python examples/quickstart.py` using simulated data. With pandas DataFrames, variable names label results and plots automatically; all pandas input indices must align exactly. Supply numeric complete-case arrays; categorical covariates must be encoded beforehand. Do not add an intercept/constant column. Centered `[C, X, M]` must have full column rank, and n must exceed its number of columns. No missing-data imputation is performed.
+Standardization affects **only** graph learning. Continuous C/X/M variables are standardized using sample SD (ddof=1); two-level variables retain their original scale. Use `dag_unscaled=["education"]` (or other column names) to exempt ordinal variables. `standardize_dag=False` disables scaling, but **not intercepts**.
+
+All regressions include an intercept, internally using one OLS helper. Covariate residualization is performed on the learning-scale arrays; the selected parent sets are then frozen. Refit X/M, fit Y on C and all X/M, and estimate the adjusted path coefficients on the original analysis scale. Influence functions use the same fitted regression residuals and full intercept design; the joint delta method accounts for covariance between path component estimates. No `center_data` option remains. Intercepts are nuisance parameters, not represented as edges.
 
 ## Parameters
 
 | Argument | Default | Meaning |
-|---|---:|---|
-| `lambda1` | 0.1 | L1 penalty for NOTEARS |
-| `dag_threshold` | 0.05 | Minimum absolute learned weight before OLS refit (for X/M graph) |
-| `max_iter` | 100 | Maximum outer augmented-Lagrangian iterations |
-| `h_tol` | 1e-8 | Acyclicity tolerance |
-| `rho_max` | 1e16 | Penalty cap |
-| `alpha` | 0.05 | Two-sided Wald CI significance level |
-| `center_data` | False | Center C, X, M, Y before all estimation |
-| `se_tol` | 1e-12 | Reporting tolerance for near-zero SE; not used in estimation |
+| --- | --- | --- |
+| lambda1 | 0.1 | L1 penalty for NOTEARS |
+| dag_threshold | 0.05 | Minimum absolute initial graph weight before refit |
+| max_iter | 100 | Maximum outer augmented-Lagrangian iterations |
+| h_tol | 1e-8 | Acyclicity tolerance |
+| rho_max | 1e16 | Penalty cap |
+| standardize_dag | True | Scale continuous variables only for learning |
+| dag_unscaled | () | Named columns exempt from graph-learning scaling |
+| alpha | 0.05 | Two-sided normal Wald CI level |
+| se_tol | 1e-12 | Near-zero SE reporting tolerance |
 
-The manuscript functions use uncentered OLS point estimates and centered influence-function regressions. The default `center_data=False` reproduces that legacy convention; for real data with nonzero means, `center_data=True` is recommended for consistency between point estimates and influence-function regression targets. This option can therefore change results compared with historical manuscript runs. At alpha=.05 the CI retains the manuscript's rounded 1.96 multiplier. Other alpha values use the normal quantile; p-values always use a two-sided normal Wald test and can differ at the narrow rounded CI boundary. When SE is at or below the configurable absolute se_tol, Wald p-values and reject_zero are reported missing and inference_status is near_zero_se. The original estimate, SE and CI are retained for reproducibility; a tiny interval should not be interpreted as reliable evidence against zero. This diagnostic uses the units of the effect. Inference uses the refitted graph with the original numerical support tolerance (1e-12), and the refitting stage retains its original numerical tolerance (1e-8), distinct from the user-controlled initial DAG threshold.
+The `center_data` option from previous development versions is removed. Remove it from calls, including examples.
 
-## Returned effects
+## Results and graph reuse
 
-`summary()` returns a table with Type I (i,j), Type II (i,k) and Type III (i,k,j) estimates, standard errors, CI bounds, p-values and path component estimates. The indices i, k, j in the results table are one-based (Python array indices inside lower-level routines are zero-based). Type II and III exclude i=k. `summary("Type III")` filters to one type. H-IME estimates path products using the manuscript's DAG-specific adjustment sets and influence-function calculation.
+`summary()` returns all Type I, II and III estimates, path coefficients, standard errors, confidence bounds and nominal (unadjusted) p-values. Type II/III exclude i=k. Use `summary("Type I")` to select an effect type. Near-zero SE produces missing Wald p-values and an explicit diagnostic. At alpha=.05 the CI uses 1.96 as in the manuscript. Always interpret inference under the manuscript's identification, adjustment-set and asymptotic regularity assumptions; graph selection uncertainty is not fully accounted for.
 
-`adjacency_` is a pandas DataFrame ordered X, M, Y, where **rows are children and columns are parents**. No mediator-to-exposure edges, self-loops, or outgoing Y edges are allowed. Y is a sink estimated by OLS from all X/M and C; dag_threshold is not applied a second time to refitted outcome coefficients. A cyclic estimated graph raises an error rather than silently changing the estimated graph. The IF uncertainty relies on the manuscript's identification and relevant adjustment-set recovery assumptions; sample graph learning uncertainty is not fully accounted for. This version is for the continuous linear model, not binary/survival outcomes or general nonlinear causal inference.
+`graph_support_` (binary) and `adjacency_` (original-scale edge coefficients) are DataFrames with children in rows and parents in columns. The outcome regression includes all X/M; Y does not participate in NOTEARS. Thresholding is applied before refit, not on the original-scale refitted coefficients. Plots filter only their display and do not change the fitted graph or effects.
 
-## Figures
-
+To reproduce an analysis conditional on a saved graph, supply the X/M support:
 ```python
-model.plot_heatmap(binary=True, save_path="graph_support.png")
-model.plot_dag(show_weights=True, save_path="graph_dag.svg")
-# Optional induced subgraph for readability:
-model.plot_dag(exposures=["X1"], mediators=["M1"], min_weight=0.1)
+import pandas as pd
+
+S = pd.read_csv("xm_support.csv", index_col=0)
+other = HIME().fit(X, M, Y, C, dag_support=S)
 ```
+The matrix must have exactly matching X/M names and order, no loops, no M-to-X edges, and no cycles. Supplied support skips graph learning; coefficients and inference are recomputed with intercepts. Save both support and the software/data preprocessing configuration for reproducibility.
 
-Both return Matplotlib Figure objects. PDF, PNG and SVG exports are supported. The displayed subgraph/weight filter never changes estimates. The arrows are model-estimated under the method's assumptions, not independent proof of causality.
+NOTEARS optimization is nonconvex and can be numerically sensitive even to tiny floating-point differences. Do not tune the threshold to recover historical results. Separate graph-relearning comparisons from fixed-graph regression/inference checks.
 
-## Development / reproducibility
+## Development
 
 ```bash
+python examples/quickstart.py
 python -m unittest discover -s tests -v
 ```
 
-The optional manuscript numerical comparison reads the private reference file at `research_reference/Simulation_IN_Lowdim_complete.py` if present; otherwise it skips. The simulation comparator (unconstrained IME), true effects, Monte Carlo evaluation, original datasets and SLURM configuration are not installed package features.
+This update replaces the obsolete legacy comparison test (which checked no-intercept estimators) with tests of explicit-intercept OLS, centered-slope equivalence, scale/translation invariance and separated learning/refit inputs. Original simulations and protected data are not package features. Use a separate, private analysis directory for paper-specific verification outputs.
 
-## Method and attribution
+## Attribution
 
-H-IME manuscript citation and complete author list will be added once agreed by the research team. The constrained optimizer is adapted from the research implementation of NOTEARS (Zheng, Aragam, Ravikumar and Xing, 2018, *DAGs with NO TEARS: Continuous Optimization for Structure Learning*). The mediated effect methodology builds on the IME literature; manuscript references should be added to the release. Before moving from a private development repository to a public distribution, review all third-party code provenance and licensing obligations, including any copied NOTEARS source and required notices. No new license is asserted by this development scaffold.
+The constrained optimizer adapts NOTEARS (Zheng et al., 2018), and H-IME builds on the IME literature. Manuscript citation, complete author list, software provenance and licensing review are pending before public distribution. No new license is asserted by this private development update.

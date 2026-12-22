@@ -1,106 +1,47 @@
-"""H-IME path-product estimators; extracted from the manuscript code.
-
-Arrays use zero-based indices internally. B[child, parent] is the refitted
-coefficient matrix, not the parent-by-child NOTEARS matrix.
-"""
+"""H-IME adjusted regressions with intercept, conditional on selected parents."""
 import numpy as np
+from .ols import fit_ols
 
-def estimate_type1(C, X, M, Y, B, i, j, tol=1e-12):
-    """Estimate H-IME Type 1; return path coefficients and their product."""
-    n, t = C.shape
-    q, p = X.shape[1], M.shape[1]
-    Z = np.hstack([X, M])                   # columns: 0..q-1 = X, q..q+p-1 = M
-    Y = Y.reshape(-1, 1)
 
-    # ---- 1) M_j ~ [C, X_i, pa(X_i)] ----
-    pa_i = np.flatnonzero(np.abs(B[i, :q+p]) > tol)  # parents of Xi (row i)
-    pa_i = pa_i[pa_i != i]                                    # drop Xi itself
-    X_s1_parts = [C, Z[:, [i]]]
-    if pa_i.size:
-        X_s1_parts.append(Z[:, pa_i])
-    X_s1 = np.hstack(X_s1_parts)
-    beta_hat_ij = float(np.linalg.lstsq(X_s1, Z[:, [q + j]], rcond=None)[0][t, 0])  # Xi is at col t
+class PathRegressions:
+    """Fit each distinct component regression once, retaining its slope and IF."""
 
-    # ---- 2) Y ~ [C, X(all), M_j, pa(M_j)] ----
-    
-    # parents of Mj from big DAG, then exclude C/X by keeping only mediator parents (>= q) and drop Mj itself
-    pa = np.where(np.abs(B[q + j, :q + p]) > tol)[0]
-    pa_M = np.unique(pa[(pa >= q) & (pa != q + j)])       # indices in 0..q+p-1; unique removes repeats
+    def __init__(self, C, X, M, Y, support):
+        self.C, self.X = C, X
+        self.Z = np.column_stack([X, M, np.asarray(Y).reshape(-1)])
+        self.q, self.p, self.t = X.shape[1], M.shape[1], C.shape[1]
+        self.d = self.q + self.p
+        self.support = np.asarray(support, dtype=bool)[:self.d, :self.d]
+        self._cache = {}
 
-    # design in your desired order: {C, X(all), Mj, pa(Mj)\{C,X}}
-    X_s2 = np.hstack([C, X, Z[:, [q + j]], Z[:, pa_M]])
+    def from_exposure(self, i, target):
+        # T ~ 1 + C + Xi + pa(Xi)
+        key = ("X", i, target)
+        if key not in self._cache:
+            pa = np.flatnonzero(self.support[i])
+            R = np.column_stack([self.C, self.Z[:, i], self.Z[:, pa]])
+            fit = fit_ols(R, self.Z[:, target])
+            self._cache[key] = fit.coefficient_if(self.t)
+        return self._cache[key]
 
-    # Mj’s coefficient is at column t + q
-    beta_hat_jY = float(np.linalg.lstsq(X_s2, Y, rcond=None)[0][t + q, 0])
-    
-    eta_j_hat = beta_hat_ij * beta_hat_jY
-    return beta_hat_ij, beta_hat_jY, float(eta_j_hat)
+    def mediator_to_y(self, j):
+        # Y ~ 1 + C + all X + Mj + mediator parents of Mj
+        key = ("M", j)
+        if key not in self._cache:
+            node = self.q + j
+            pa = np.flatnonzero(self.support[node])
+            pa = pa[pa >= self.q]
+            R = np.column_stack([self.C, self.X, self.Z[:, node], self.Z[:, pa]])
+            fit = fit_ols(R, self.Z[:, self.d])
+            self._cache[key] = fit.coefficient_if(self.t + self.q)
+        return self._cache[key]
 
-def estimate_type2(C, X, M, Y, B, i, k, tol=1e-12):
-    """Estimate H-IME Type 2; return path coefficients and their product."""
-    n, t = C.shape
-    q, p = X.shape[1], M.shape[1]
-    Z = np.hstack([X, M])                   # columns: 0..q-1 = X, q..q+p-1 = M
-    Y = Y.reshape(-1, 1)
+    def type1(self, i, j):
+        return self.from_exposure(i, self.q+j), self.mediator_to_y(j)
 
-    # ---- 1) X_k ~ [C, X_i, pa(X_i)] ----
-    pa_i = np.flatnonzero(np.abs(B[i, :q+p]) > tol)  # parents of Xi (row i)
-    pa_i = pa_i[pa_i != i]                                    # drop Xi itself
-    X_s1_parts = [C, Z[:, [i]]]
-    if pa_i.size:
-        X_s1_parts.append(Z[:, pa_i])
-    X_s1 = np.hstack(X_s1_parts)
-    beta_hat_ik = float(np.linalg.lstsq(X_s1, Z[:, [k]], rcond=None)[0][t, 0])  
+    def type2(self, i, k):
+        return self.from_exposure(i, k), self.from_exposure(k, self.d)
 
-    # ---- 2) Y ~ [C, X_k, pa(X_k)] ----
-    pa_k = np.flatnonzero(np.abs(B[k, :q+p]) > tol)  # parents of Xk (row i)
-    pa_k = pa_k[pa_k != k]                                    # drop Xk itself
-    X_s2_parts = [C, Z[:, [k]]]
-    if pa_k.size:
-        X_s2_parts.append(Z[:, pa_k])
-    X_s2 = np.hstack(X_s2_parts)
-    beta_hat_kY = float(np.linalg.lstsq(X_s2, Y, rcond=None)[0][t, 0])
-    
-    eta_ik_hat = beta_hat_ik * beta_hat_kY
-    return beta_hat_ik, beta_hat_kY, float(eta_ik_hat)
-
-def estimate_type3(C, X, M, Y, B, i, k, j, tol=1e-12):
-    """Estimate H-IME Type 3; return path coefficients and their product."""
-    n, t = C.shape
-    q, p = X.shape[1], M.shape[1]
-    Z = np.hstack([X, M])                   # columns: 0..q-1 = X, q..q+p-1 = M
-    Y = Y.reshape(-1, 1)
-
-    # ---- 1) X_k ~ [C, X_i, pa(X_i)] ----
-    pa_i = np.flatnonzero(np.abs(B[i, :q+p]) > tol)  # parents of Xi (row i)
-    pa_i = pa_i[pa_i != i]                                    # drop Xi itself
-    X_s1_parts = [C, Z[:, [i]]]
-    if pa_i.size:
-        X_s1_parts.append(Z[:, pa_i])
-    X_s1 = np.hstack(X_s1_parts)
-    beta_hat_ik = float(np.linalg.lstsq(X_s1, Z[:, [k]], rcond=None)[0][t, 0])  # Xk is at col k
-
-    # ---- 2) M_j ~ [C, X_k, pa(X_k)] ----
-    pa_k = np.flatnonzero(np.abs(B[k, :q+p]) > tol)  # parents of Xk (row i)
-    pa_k = pa_k[pa_k != k]                                    # drop Xk itself
-    X_s2_parts = [C, Z[:, [k]]]
-    if pa_k.size:
-        X_s2_parts.append(Z[:, pa_k])
-    X_s2 = np.hstack(X_s2_parts)
-    beta_hat_kj = float(np.linalg.lstsq(X_s2, Z[:, [q + j]], rcond=None)[0][t, 0]) 
-
-    # ---- 3) Y ~ [C, X(all), M_j, pa(M_j)] ----
-    
-    # parents of Mj from big DAG, then exclude C/X by keeping only mediator parents (>= q) and drop Mj itself
-    pa = np.where(np.abs(B[q + j, :q + p]) > tol)[0]
-    pa_M = np.unique(pa[(pa >= q) & (pa != q + j)])       # indices in 0..q+p-1; unique removes repeats
-
-    # design in your desired order: {C, X(all), Mj, pa(Mj)\{C,X}}
-    X_s3 = np.hstack([C, X, Z[:, [q+j]], Z[:, pa_M]])
-
-    # Mj’s coefficient is at column t + q
-    beta_hat_jY = float(np.linalg.lstsq(X_s3, Y, rcond=None)[0][t + q, 0])
-    
-    eta_ikj_hat = beta_hat_ik * beta_hat_kj*beta_hat_jY
-    return beta_hat_ik, beta_hat_kj,beta_hat_jY, float(eta_ikj_hat)
-
+    def type3(self, i, k, j):
+        return (self.from_exposure(i, k), self.from_exposure(k, self.q+j),
+                self.mediator_to_y(j))

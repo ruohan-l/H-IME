@@ -159,13 +159,24 @@ def _refit_xm_dag(C, X, M, W):
 
 
 def _learn_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
-                  max_iter=100, h_tol=1e-8, rho_max=1e16):
-    """Residualize and learn thresholded parent-by-child weights (no refit)."""
+                  max_iter=100, h_tol=1e-8, rho_max=1e16,
+                  standardize_dag=False):
+    """Residualize original X/M on C, optionally scale residuals, then learn."""
     data = np.hstack([X, M])
     # Explicit intercept for E(Z | C); stable C-contiguous memory layout.
     residuals = np.empty(data.shape, dtype=float, order="C")
     for k in range(data.shape[1]):
         residuals[:, k] = fit_ols(C, data[:, k]).residuals
+    # Scale every X/M residual column AFTER adjustment, including residuals
+    # of originally binary variables.
+    # C is not standardized; Y never enters NOTEARS.
+    if standardize_dag:
+        for j in range(residuals.shape[1]):
+            r = residuals[:, j]
+            sd = float(np.std(r, ddof=1))
+            if not np.isfinite(sd) or sd <= 0:
+                raise ValueError(f"Cannot standardize residualized X/M column {j + 1}")
+            residuals[:, j] = (r - r.mean()) / sd
     W = _notears_constrained(
         residuals, lambda1, "l2", max_iter=max_iter, h_tol=h_tol,
         rho_max=rho_max, w_threshold=dag_threshold,
@@ -185,11 +196,11 @@ def _estimate_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
 
 def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
                  max_iter=100, h_tol=1e-8, rho_max=1e16,
-                 learning_data=None, dag_support=None, return_support=False):
+                 standardize_dag=False, dag_support=None, return_support=False):
     """Return the original-scale weighted graph B[child, parent].
 
     C, X, M, Y are original analysis-scale arrays.
-    learning_data is a separate (C, X, M) tuple for NOTEARS only.
+    standardize_dag controls rescaling of all X/M residuals (only for learning).
     dag_support, when supplied, is an already selected binary X/M
     parent mask in child-by-parent orientation; no learning is performed.
     Result support records selected X/M parents independently of refitted
@@ -199,11 +210,10 @@ def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
     d = q + p
     forbidden = build_hierarchy_mask(q, p).T
     if dag_support is None:
-        learn_C, learn_X, learn_M = ((C, X, M) if learning_data is None
-                                    else learning_data)
-        W = _learn_xm_dag(learn_C, learn_X, learn_M, lambda1=lambda1,
+        W = _learn_xm_dag(C, X, M, lambda1=lambda1,
                           dag_threshold=dag_threshold, max_iter=max_iter,
-                          h_tol=h_tol, rho_max=rho_max)
+                          h_tol=h_tol, rho_max=rho_max,
+                          standardize_dag=standardize_dag)
         support_xm = (np.abs(W.T) > 1e-8)
     else:
         supplied = np.asarray(dag_support)
@@ -216,7 +226,7 @@ def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
     if not is_acyclic(support_xm):
         raise RuntimeError("Estimated or supplied X/M graph is cyclic; check dag_support or increase dag_threshold")
 
-    # Crucial: these regressions NEVER use learning_data. The learned
+    # Crucial: these regressions NEVER use residualized or scaled data. The learned
     # parent mask fixes structure, and OLS uses the user's estimation scale.
     B_XM = _refit_xm_dag(C, X, M, W)
     data = np.hstack([X, M])

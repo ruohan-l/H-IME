@@ -6,7 +6,7 @@ from scipy.stats import norm
 from .dag import estimate_dag, is_acyclic
 from .effects import PathRegressions
 from .inference import infer_product
-from .utils import prepare_inputs, prepare_dag_inputs, _names
+from .utils import prepare_inputs
 
 _TYPES = ("Type I", "Type II", "Type III")
 
@@ -14,14 +14,16 @@ _TYPES = ("Type I", "Type II", "Type III")
 class HIME:
     """Hierarchical individual mediation effects for a continuous LSEM.
 
-    Pass original-scale data. standardize_dag=True standardizes continuous
-    C/X/M columns only for learning; refitting and effects stay in input units.
+    Pass original-scale data. standardize_dag=True standardizes all
+    X/M residuals after covariate adjustment, including originally binary
+    variables, only for learning. C and Y stay in input units, as do all
+    refitting and effect regressions.
     Every OLS regression includes an intercept; never add a constant column.
     """
 
     def __init__(self, *, lambda1=0.1, dag_threshold=0.05, max_iter=100,
                  h_tol=1e-8, rho_max=1e16, alpha=0.05, se_tol=1e-12,
-                 standardize_dag=True, dag_unscaled=()):
+                 standardize_dag=True):
         for value, label, lower in (
             (lambda1, "lambda1", 0), (dag_threshold, "dag_threshold", 0),
             (h_tol, "h_tol", 0), (rho_max, "rho_max", 1), (se_tol, "se_tol", 0)):
@@ -42,13 +44,6 @@ class HIME:
         if not isinstance(standardize_dag, (bool, np.bool_)):
             raise ValueError("standardize_dag must be True or False")
         self.standardize_dag = bool(standardize_dag)
-        if dag_unscaled is None:
-            dag_unscaled = ()
-        if isinstance(dag_unscaled, str):
-            dag_unscaled = (dag_unscaled,)
-        self.dag_unscaled = tuple(dag_unscaled)
-        if not all(isinstance(name, str) for name in self.dag_unscaled):
-            raise ValueError("dag_unscaled must contain column names")
         self.se_tol = float(se_tol)
         self._tol = 1e-12
         self._fitted = False
@@ -63,23 +58,20 @@ class HIME:
         graph; a labeled DataFrame must match the X/M names and order.
         """
         self._fitted = False
-        C_input = C
         (C, X, M, Y), names, q, p = prepare_inputs(
             X, M, Y, C)
-        covariate_names = _names(C_input, "C", C.shape[1])
         if isinstance(dag_support, pd.DataFrame):
             if list(dag_support.index) != names[:-1] or list(dag_support.columns) != names[:-1]:
                 raise ValueError("dag_support labels/order must match the X and M columns")
-        if dag_support is None:
-            learning_data, scaled_columns = prepare_dag_inputs(
-                C, X, M, names=names, covariate_names=covariate_names,
-                standardize_dag=self.standardize_dag, dag_unscaled=self.dag_unscaled)
-        else:
-            learning_data, scaled_columns = None, ()
+        scaled_columns = (
+            tuple(names[:-1])
+            if dag_support is None and self.standardize_dag else ()
+        )
         B, support = estimate_dag(
             C, X, M, Y, lambda1=self.lambda1, dag_threshold=self.dag_threshold,
             max_iter=self.max_iter, h_tol=self.h_tol, rho_max=self.rho_max,
-            learning_data=learning_data, dag_support=dag_support, return_support=True)
+            standardize_dag=self.standardize_dag, dag_support=dag_support,
+            return_support=True)
         if not np.isfinite(B).all():
             raise FloatingPointError("Estimated graph contains nonfinite coefficients")
         if not is_acyclic(support):

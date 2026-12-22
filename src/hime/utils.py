@@ -43,35 +43,3 @@ def prepare_inputs(X, M, Y, C=None):
         raise ValueError("X, M, Y node names must be unique")
     arrays = (ca.copy(), xa.copy(), ma.copy(), ya.copy())
     return arrays, names, q, p
-
-
-def prepare_dag_inputs(C, X, M, *, names, covariate_names, standardize_dag,
-                       dag_unscaled=()):
-    """Prepare separate inputs solely for graph learning.
-
-    Continuous columns are z-scored with sample SD (ddof=1, as in R
-    scale()). Two-level columns retain their scale. Named ordinal or
-    otherwise preprocessed columns can be explicitly excluded.
-    """
-    all_names = list(covariate_names) + list(names[:-1])
-    excluded = set(dag_unscaled)
-    unknown = excluded.difference(all_names)
-    if unknown:
-        raise ValueError(f"Unknown dag_unscaled columns: {sorted(unknown)}")
-    if excluded and len(all_names) != len(set(all_names)):
-        raise ValueError("Use distinct C, X, M names with dag_unscaled")
-    if not standardize_dag:
-        return (C, X, M), ()
-    data = np.hstack([C, X, M]).copy()
-    scaled = []
-    for j, name in enumerate(all_names):
-        col = data[:, j]
-        if name in excluded or np.unique(col).size <= 2:
-            continue
-        sd = float(np.std(col, ddof=1))
-        if not np.isfinite(sd) or sd <= 0:
-            raise ValueError(f"Cannot standardize graph-learning column {name!r}")
-        data[:, j] = (col - np.mean(col)) / sd
-        scaled.append(name)
-    t, q = C.shape[1], X.shape[1]
-    return (data[:, :t], data[:, t:t+q], data[:, t+q:]), tuple(scaled)

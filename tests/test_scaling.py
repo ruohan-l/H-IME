@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from hime import HIME
+from hime.ols import fit_ols
 
 
 def data():
@@ -31,22 +32,35 @@ def data():
 class TestLearningScale(unittest.TestCase):
     def test_learning_inputs_are_scaled_and_refit_is_original(self):
         C, X, M, Y, S = data()
-        # Include an indicator so the two-level scale behavior is tested.
+        # All X/M residuals must be scaled, including originally binary
+        # columns. C must stay as supplied.
         C["binary"] = (C["C_cont"] > 20).astype(int)
+        X["X2"] = (X["X2"] > X["X2"].median()).astype(int)
+        M["M2"] = (M["M2"] > M["M2"].median()).astype(int)
         saved = tuple(a.copy() for a in [C, X, M, Y])
         W = S.to_numpy().T.astype(float)
-        with patch("hime.dag._learn_xm_dag", return_value=W) as learn:
-            fitted = HIME(standardize_dag=True,
-                          dag_unscaled=["education"]).fit(X, M, Y, C)
-        c_learn, x_learn, m_learn = learn.call_args.args
-        np.testing.assert_allclose(c_learn[:, 0].std(ddof=1), 1.0)
-        for j, col in enumerate(["education", "binary"], start=1):
-            np.testing.assert_allclose(c_learn[:, j], C[col])
-        for arr in [x_learn, m_learn]:
-            np.testing.assert_allclose(arr.mean(axis=0), 0, atol=1e-12)
-            np.testing.assert_allclose(arr.std(axis=0, ddof=1), 1.0)
-        self.assertEqual(set(fitted.dag_standardized_columns_),
-                         {"C_cont","X1","X2","M1","M2"})
+        with patch("hime.dag._notears_constrained", return_value=W) as opt, \
+             patch("hime.dag.fit_ols", wraps=fit_ols) as ols:
+            fitted = HIME(standardize_dag=True).fit(X, M, Y, C)
+        # Actual array received by NOTEARS, not merely preprocessed X/M.
+        learned = opt.call_args.args[0]
+        cc = np.column_stack([np.ones(len(C)), C])
+        raw = np.column_stack([X, M])
+        residual = raw - cc @ np.linalg.lstsq(cc, raw, rcond=None)[0]
+        expected = residual.copy()
+        for j in range(raw.shape[1]):
+            expected[:, j] = (residual[:, j] - residual[:, j].mean()) / residual[:, j].std(ddof=1)
+        np.testing.assert_allclose(learned, expected, atol=1e-10)
+        np.testing.assert_allclose(learned.std(axis=0, ddof=1), 1)
+        np.testing.assert_allclose(learned.mean(axis=0), 0, atol=1e-12)
+        self.assertGreater(np.max(np.abs(learned[:, [1, 3]] - residual[:, [1, 3]])), 1e-3)
+        # Distinguish post-adjustment SD from pre-adjustment SD.
+        self.assertGreater(np.max(np.abs(learned[:, 0] - residual[:, 0]/raw[:, 0].std(ddof=1))), 1e-3)
+        self.assertGreater(np.unique(learned[:, 1]).size, 2)
+        self.assertGreater(np.unique(learned[:, 3]).size, 2)
+        for call in ols.call_args_list[:4]:
+            np.testing.assert_array_equal(call.args[0], C)
+        self.assertEqual(set(fitted.dag_standardized_columns_), {"X1", "X2", "M1", "M2"})
         Z = np.hstack([X, M])
         cc = np.column_stack([np.ones(len(C)), C])
         yy = Y.to_numpy()
@@ -64,11 +78,26 @@ class TestLearningScale(unittest.TestCase):
 
     def test_no_standardization_preserves_learning_input(self):
         C, X, M, Y, S = data()
-        with patch("hime.dag._learn_xm_dag", return_value=S.to_numpy().T.astype(float)) as learn:
+        X["X2"] = (X["X2"] > X["X2"].median()).astype(int)
+        M["M2"] = (M["M2"] > M["M2"].median()).astype(int)
+        with patch("hime.dag._notears_constrained", return_value=S.to_numpy().T.astype(float)) as opt:
             fitted = HIME(standardize_dag=False).fit(X,M,Y,C)
-        for a, b in zip(learn.call_args.args, [C,X,M]):
-            np.testing.assert_array_equal(a,b)
+        cc = np.column_stack([np.ones(len(C)), C])
+        Z = np.column_stack([X, M])
+        expected = Z - cc @ np.linalg.lstsq(cc, Z, rcond=None)[0]
+        np.testing.assert_allclose(opt.call_args.args[0], expected, atol=1e-10)
         self.assertEqual(fitted.dag_standardized_columns_, ())
+
+    def test_no_scaling_covariate_affine_invariance(self):
+        C, X, M, Y, S = data()
+        with patch("hime.dag._notears_constrained", return_value=S.to_numpy().T.astype(float)) as opt:
+            a = HIME().fit(X,M,Y,C)
+            original = opt.call_args.args[0].copy()
+            b = HIME().fit(X,M,Y,C*[2.0,3.0]+[200,-20])
+            recoded = opt.call_args.args[0]
+        np.testing.assert_allclose(original, recoded, atol=1e-10)
+        np.testing.assert_allclose(a.adjacency_,b.adjacency_,atol=1e-10)
+        np.testing.assert_allclose(a.summary()[["estimate","se"]],b.summary()[["estimate","se"]],atol=1e-10)
 
     def test_fixed_support_scale_equivariance_all_effects(self):
         C, X, M, Y, S = data()
@@ -103,8 +132,10 @@ class TestLearningScale(unittest.TestCase):
             HIME().fit(X,M,Y,C,dag_support=cyclic)
         with self.assertRaises(ValueError):
             HIME().fit(X,M,Y,C,dag_support=2*S)
+        with self.assertRaises(TypeError):
+            HIME(dag_unscaled=["education"])
         with self.assertRaises(ValueError):
-            HIME(standardize_dag=True,dag_unscaled=["unknown"]).fit(X,M,Y,C)
+            HIME(standardize_dag="yes")
 
     def test_covariate_residualization_with_intercept(self):
         from hime.dag import _learn_xm_dag
@@ -129,8 +160,7 @@ class TestLearningScale(unittest.TestCase):
 
     def test_fresh_learning(self):
         C,X,M,Y,_=data()
-        a=HIME(lambda1=.1,dag_threshold=.12,standardize_dag=True,
-               dag_unscaled=["education"]).fit(X,M,Y,C)
+        a=HIME(lambda1=.1,dag_threshold=.12,standardize_dag=True).fit(X,M,Y,C)
         self.assertEqual(a.dag_source_,"learned")
         self.assertTrue(np.isfinite(a.summary()[["estimate","se"]]).all().all())
 

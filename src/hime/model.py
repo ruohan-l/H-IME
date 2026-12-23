@@ -22,11 +22,11 @@ class HIME:
     """
 
     def __init__(self, *, lambda1=0.1, dag_threshold=0.05, max_iter=100,
-                 h_tol=1e-8, rho_max=1e16, alpha=0.05, se_tol=1e-12,
+                 h_tol=1e-8, rho_max=1e16, alpha=0.05,
                  standardize_dag=True):
         for value, label, lower in (
             (lambda1, "lambda1", 0), (dag_threshold, "dag_threshold", 0),
-            (h_tol, "h_tol", 0), (rho_max, "rho_max", 1), (se_tol, "se_tol", 0)):
+            (h_tol, "h_tol", 0), (rho_max, "rho_max", 1)):
             if not np.isfinite(value) or value < lower:
                 raise ValueError(f"Invalid {label}")
         if h_tol <= 0 or rho_max <= 1:
@@ -44,7 +44,6 @@ class HIME:
         if not isinstance(standardize_dag, (bool, np.bool_)):
             raise ValueError("standardize_dag must be True or False")
         self.standardize_dag = bool(standardize_dag)
-        self.se_tol = float(se_tol)
         self._tol = 1e-12
         self._fitted = False
 
@@ -76,9 +75,39 @@ class HIME:
             raise FloatingPointError("Estimated graph contains nonfinite coefficients")
         if not is_acyclic(support):
             raise RuntimeError("Estimated graph is cyclic after thresholding; increase dag_threshold or adjust optimizer settings")
+        # Paper 3.1: the intermediate exposure in Types II/III must be
+        # a descendant of the initial exposure, not necessarily a direct child.
+        # Support convention: rows are children, columns are parents.
+        reachable = np.asarray(support, dtype=bool)[:q, :q].copy()
+        for middle in range(q):
+            reachable |= reachable[:, [middle]] & reachable[[middle], :]
+
         rows = []
         regressions = PathRegressions(C, X, M, Y, support)
+
         def add(typ, get_parts, indices, i, k=None, j=None):
+            row = {
+                "type": typ, "effect": "eta_" + "_".join(str(a+1) for a in indices),
+                "exposure": names[i], "intermediate_exposure": names[k] if k is not None else None,
+                "mediator": names[q+j] if j is not None else None,
+                "i": i+1, "k": k+1 if k is not None else None, "j": j+1 if j is not None else None,
+            }
+
+            # Extend the full Cartesian results table by a zero convention
+            # for inadmissible serial exposure paths. Do NOT run OLS here:
+            # a reverse edge can put the response among its own predictors.
+            # Other component regressions are not computed and are NA.
+            if k is not None and not reachable[k, i]:
+                row.update(
+                    estimate=0.0, se=0.0, ci_lower=0.0, ci_upper=0.0,
+                    p_value=np.nan, reject_zero=False,
+                    inference_status="structural_zero",
+                    path_coefficient_1=0.0,
+                    path_coefficient_2=np.nan, path_coefficient_3=np.nan,
+                )
+                rows.append(row)
+                return
+
             try:
                 res, lo, hi, se = infer_product(get_parts(*indices), alpha=self.alpha)
             except np.linalg.LinAlgError as e:
@@ -86,20 +115,21 @@ class HIME:
             effect = float(res[-1])
             if not np.isfinite([effect, lo, hi, se]).all() or se < 0 or lo > hi:
                 raise FloatingPointError(f"Invalid inference for {typ}, indices {indices}")
-            reliable_wald = se > self.se_tol
-            row = {
-                "type": typ, "effect": "eta_" + "_".join(str(a+1) for a in indices),
-                "exposure": names[i], "intermediate_exposure": names[k] if k is not None else None,
-                "mediator": names[q+j] if j is not None else None,
-                "i": i+1, "k": k+1 if k is not None else None, "j": j+1 if j is not None else None,
-                "estimate": effect, "se": float(se), "ci_lower": float(lo), "ci_upper": float(hi),
-                "p_value": float(2 * norm.sf(abs(effect / se))) if reliable_wald else np.nan,
-                "reject_zero": bool(lo > 0 or hi < 0) if reliable_wald else pd.NA,
-                "inference_status": "ok" if reliable_wald else "near_zero_se",
-                "path_coefficient_1": float(res[0]),
-                "path_coefficient_2": float(res[1]),
-                "path_coefficient_3": float(res[2]) if typ == "Type III" else np.nan,
-            }
+
+            # Keep the paper's inference for every positive SE, no matter
+            # how small. A genuinely zero denominator has no Wald p-value.
+            # A zero estimate with a zero SE does not reject the null.
+            positive_se = se > 0
+            row.update(
+                estimate=effect, se=float(se), ci_lower=float(lo), ci_upper=float(hi),
+                p_value=float(2 * norm.sf(abs(effect / se))) if positive_se else np.nan,
+                reject_zero=bool(lo > 0 or hi < 0) if positive_se else
+                            (False if effect == 0.0 else pd.NA),
+                inference_status="ok" if positive_se else "zero_se",
+                path_coefficient_1=float(res[0]),
+                path_coefficient_2=float(res[1]),
+                path_coefficient_3=float(res[2]) if typ == "Type III" else np.nan,
+            )
             rows.append(row)
         for i in range(q):
             for j in range(p):
@@ -136,14 +166,23 @@ class HIME:
         if not self._fitted:
             raise RuntimeError("Call fit() on the HIME model first")
 
-    def summary(self, effect_type=None):
-        """Return a copy of the effect table, optionally selecting Type I/II/III."""
+    def summary(self, effect_type=None, *, include_structural_zeros=False):
+        """Return effects, optionally by type.
+
+        By default, omit Type II/III paths whose intermediate exposure is not
+        a descendant of the initial exposure in the fitted DAG. Set
+        include_structural_zeros=True for the complete table, e.g. simulation.
+        Ordinary null estimates on admissible paths are always retained.
+        """
         self._check_fitted()
-        if effect_type is None:
-            return self.results_.copy()
-        if effect_type not in _TYPES:
+        if effect_type is not None and effect_type not in _TYPES:
             raise ValueError("effect_type must be 'Type I', 'Type II', or 'Type III'")
-        return self.results_.loc[self.results_.type == effect_type].copy()
+        result = self.results_
+        if effect_type is not None:
+            result = result.loc[result.type == effect_type]
+        if not include_structural_zeros:
+            result = result.loc[result.inference_status != "structural_zero"]
+        return result.copy()
 
     def plot_heatmap(self, **kwargs):
         """Return an estimated adjacency heatmap Figure."""

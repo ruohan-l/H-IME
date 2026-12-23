@@ -33,7 +33,7 @@ class TestHIME(unittest.TestCase):
 
     def test_output(self):
         m=self.model
-        counts=m.summary().groupby("type").size().to_dict()
+        counts=m.summary(include_structural_zeros=True).groupby("type").size().to_dict()
         self.assertEqual(counts,{"Type I":4,"Type II":2,"Type III":4})
         self.assertEqual(len(m.summary("Type I")),4)
         self.assertEqual(m.node_names_,["E1","E2","M1","M2","Y"])

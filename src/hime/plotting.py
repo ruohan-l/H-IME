@@ -16,63 +16,98 @@ def _save(fig, save_path, dpi):
         fig.savefig(path, dpi=dpi, bbox_inches="tight")
     return fig
 
+def plot_heatmap(adjacency, q, p, *, binary=False,
+                 save_path=None, figsize=None, dpi=300,
+                 support_tol=1e-12, support=None):
 
-def plot_heatmap(adjacency, q, p, *, binary=False, save_path=None,
-                 figsize=None, dpi=300, support_tol=1e-12):
-    """Plot all X/M/Y graph weights (rows=children, columns=parents)."""
+    from matplotlib.colors import ListedColormap, BoundaryNorm
+    from matplotlib.patches import Patch
+
     B = adjacency.to_numpy()
     names = list(adjacency.index)
     d = len(names)
+
+    S = (
+        np.abs(B) > support_tol
+        if support is None
+        else np.asarray(support, dtype=bool)
+    )
+
     size = max(5.6, min(16, 2.5 + .32*d))
-    fig, ax = plt.subplots(figsize=figsize or (size, size), constrained_layout=True)
+    fig, ax = plt.subplots(
+        figsize=figsize or (size, size),
+        constrained_layout=True
+    )
+
     if binary:
-        im = ax.imshow(
-            np.abs(B) > support_tol,
-            cmap="Greys",
-            vmin=0, vmax=1,
-            interpolation="nearest"
-        )
-        ax.legend(
-            handles=[
-                Patch(facecolor="white", edgecolor="gray",
-                      label="No edge (0)"),
-                Patch(facecolor="black", edgecolor="black",
-                      label="Edge present (1)")
-            ],
-            loc="upper left",
-            bbox_to_anchor=(1.02, 1),
-            frameon=False
-        )
+        values = S.astype(int)
+        colors = ["white", "black"]
+        labels = ["No edge", "Edge present"]
         ax.set_title("Estimated graph support")
+
     else:
-        lim = max(float(np.abs(B).max()), 1e-12)
-        im = ax.imshow(B, cmap="bwr", norm=TwoSlopeNorm(vmin=-lim,vcenter=0,vmax=lim),
-                       interpolation="nearest")
-        fig.colorbar(im, ax=ax, shrink=.8, label="Refitted edge coefficient")
-        ax.set_title("Estimated H-IME graph")
-    ax.set_xticks(range(d), names, rotation=90, fontsize=max(5, min(10, 150/d)))
-    ax.set_yticks(range(d), names, fontsize=max(5, min(10, 150/d)))
-    # Draw individual cell boundaries
+        values = np.zeros_like(B, dtype=int)
+        values[S & (B > 0)] = 1
+        values[S & (B < 0)] = 2
+        values[S & (B == 0)] = 3
+
+        colors = ["white", "#CE4141", "#3469B8", "#A0A0A0"]
+        labels = [
+            "No edge",
+            "Positive edge",
+            "Negative edge",
+            "Selected edge (zero coefficient)"
+        ]
+
+        ax.set_title("Estimated signed graph")
+
+    cmap = ListedColormap(colors)
+    norm = BoundaryNorm(
+        np.arange(len(colors) + 1) - 0.5,
+        cmap.N
+    )
+
+    ax.imshow(
+        values, cmap=cmap, norm=norm,
+        interpolation="nearest"
+    )
+
+    handles = [
+        Patch(facecolor=color, edgecolor="gray", label=label)
+        for i, (color, label) in enumerate(zip(colors, labels))
+        if i != 3 or np.any(values == 3)
+    ]
+
+    ax.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(1.03, 1),
+        frameon=False
+    )
+
+    ax.set_xticks(
+        range(d), names, rotation=90,
+        fontsize=max(5, min(10, 150/d))
+    )
+    ax.set_yticks(
+        range(d), names,
+        fontsize=max(5, min(10, 150/d))
+    )
+
+    # Individual cell boundaries
     ax.set_xticks(np.arange(-0.5, d, 1), minor=True)
     ax.set_yticks(np.arange(-0.5, d, 1), minor=True)
+    ax.grid(which="minor", color="#B0B0B0", linewidth=0.6)
+    ax.tick_params(which="minor", bottom=False, left=False)
 
-    ax.grid(
-        which="minor",
-        color="#B0B0B0",
-        linestyle="-",
-        linewidth=0.6
-    )
-
-    ax.tick_params(
-        which="minor",
-        bottom=False,
-        left=False
-    )
+    # Separate X, M and Y blocks
     for cut in (q-.5, q+p-.5):
-        ax.axhline(cut,color="#333333",lw=1)
-        ax.axvline(cut,color="#333333",lw=1)
+        ax.axhline(cut, color="#333333", lw=1.2)
+        ax.axvline(cut, color="#333333", lw=1.2)
+
     ax.set_xlabel("Parent")
     ax.set_ylabel("Child")
+
     return _save(fig, save_path, dpi)
 
 

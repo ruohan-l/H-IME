@@ -185,12 +185,18 @@ class HIME:
         return result.copy()
 
     def plot_heatmap(self, **kwargs):
-        """Return an estimated adjacency heatmap Figure."""
+        """Return a binary or signed adjacency heatmap."""
         self._check_fitted()
         from .plotting import plot_heatmap
-        graph = self.graph_support_.astype(float) if kwargs.get("binary", False) else self.adjacency_
-        return plot_heatmap(graph, self.n_exposures_, self.n_mediators_,
-                            support_tol=self._tol, **kwargs)
+
+        return plot_heatmap(
+            self.adjacency_,
+            self.n_exposures_,
+            self.n_mediators_,
+            support=self.graph_support_,
+            support_tol=self._tol,
+            **kwargs
+        )
 
     def plot_dag(self, **kwargs):
         """Return an arrow visualization Figure."""

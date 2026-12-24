@@ -6,15 +6,9 @@ H-IME is a Python package for causal mediation analysis under a hierarchical lin
 
 **Development version** · Python 3.10+ · [Quick start](#quick-start) · [Jupyter tutorial](tutorials/HIME_tutorial.ipynb) · [Parameters](#parameters) · [Outputs](#outputs)
 
-<p align="center">
-  <a href="docs/images/hime_pipeline.webp">
-    <img src="docs/images/hime_pipeline.webp" alt="H-IME pipeline: data preparation, hierarchical DAG learning and refitting, and effect estimation and inference" width="100%">
-  </a>
-</p>
-
 ## Overview
 
-H-IME allows causal relationships both **among exposures** and **among mediators**, while imposing the assumed exposure–mediator–outcome hierarchy. Baseline covariates are used for adjustment; the outcome is not included in the initial DAG optimization.
+H-IME allows complex causal relationships both **among exposures** and **among mediators**, while imposing the assumed exposure–mediator–outcome hierarchy. Baseline covariates are used for adjustment. 
 
 <p align="center">
   <a href="docs/images/hime_model.webp">
@@ -24,15 +18,24 @@ H-IME allows causal relationships both **among exposures** and **among mediators
 
 The method estimates:
 
-| Effect type | Targeted mediation route |
-| --- | --- |
-| Type I | Exposure → mediator → outcome |
-| Type II | Exposure → intermediate exposure → outcome |
-| Type III | Exposure → intermediate exposure → mediator → outcome |
+| Effect type | Causal pathway |
+|---|---|
+| Type I | $X_i \Rightarrow M_j \Rightarrow Y$ |
+| Type II | $X_i \Rightarrow X_k \Rightarrow Y$ |
+| Type III | $X_i \Rightarrow X_k \Rightarrow M_j \Rightarrow Y$ |
 
-The arrows above summarize the three types of effects; a component causal effect may itself incorporate indirect directed paths. See the [method notes](docs/method_notes.md) for adjustment, graph selection, and inference details.
+Here, $\Rightarrow$ represents all directed causal paths between two nodes, rather than a single direct edge.
 
-By default, H-IME adjusts X/M for baseline covariates, standardizes the resulting residuals **for DAG learning only**, and then refits the selected graph and estimates effects on the original input scale. All OLS regressions include an intercept. The figures above illustrate the conceptual workflow.
+### Three types of H-IMEs
+
+Under the hierarchical LSEM, H-IME characterizes
+three types of mediation effects:
+
+- **Type I:** The contribution of all causal paths from $X_i$ to $Y$ that pass through mediator $M_j$.
+
+- **Type II:** The contribution of all causal paths from $X_i$ to $Y$ that pass through downstream exposure $X_k$.
+
+- **Type III:** The contribution of all causal paths from $X_i$ to $Y$ that pass through both downstream exposure $X_k$ and mediator $M_j$.
 
 ## Installation
 

@@ -1,81 +1,181 @@
 # H-IME
 
-Hierarchical individual mediation effect estimation for multiple exposures and mediators under a linear structural equation model (LSEM).
+**Hierarchical individual mediation effect estimation for multiple exposures and mediators**
 
-**Private development version.** This update retains corrected intercept handling and standardizes all X/M residuals (including originally binary variables) after covariate residualization when requested. Do not interpret old and new learned graphs as interchangeable.
+H-IME is a Python package for causal mediation analysis under a hierarchical linear structural equation model (LSEM). It combines constrained directed acyclic graph (DAG) learning, graph-based refitting, and statistical inference for three types of mediation effects.
+
+**Development version** · Python 3.10+ · [Quick start](#quick-start) · [Jupyter tutorial](tutorials/HIME_tutorial.ipynb) · [Parameters](#parameters) · [Outputs](#outputs)
+
+<p align="center">
+  <a href="docs/images/hime_pipeline.webp">
+    <img src="docs/images/hime_pipeline.webp" alt="H-IME pipeline: data preparation, hierarchical DAG learning and refitting, and effect estimation and inference" width="100%">
+  </a>
+</p>
+
+## Overview
+
+H-IME allows causal relationships both **among exposures** and **among mediators**, while imposing the assumed exposure–mediator–outcome hierarchy. Baseline covariates are used for adjustment; the outcome is not included in the initial DAG optimization.
+
+<p align="center">
+  <a href="docs/images/hime_model.webp">
+    <img src="docs/images/hime_model.webp" alt="Hierarchical causal model with baseline covariates C, multiple exposures X, multiple mediators M, and outcome Y" width="76%">
+  </a>
+</p>
+
+The method estimates:
+
+| Effect type | Targeted mediation route |
+| --- | --- |
+| Type I | Exposure → mediator → outcome |
+| Type II | Exposure → intermediate exposure → outcome |
+| Type III | Exposure → intermediate exposure → mediator → outcome |
+
+The arrows above summarize the three types of effects; a component causal effect may itself incorporate indirect directed paths. See the [method notes](docs/method_notes.md) for adjustment, graph selection, and inference details.
+
+By default, H-IME adjusts X/M for baseline covariates, standardizes the resulting residuals **for DAG learning only**, and then refits the selected graph and estimates effects on the original input scale. All OLS regressions include an intercept. The figures above illustrate the conceptual workflow.
 
 ## Installation
 
-From a local clone:
+Clone the development branch (repository access is required at this stage), then install:
+
 ```bash
+git clone -b package-dev https://github.com/ruohan-l/H-IME.git
+cd H-IME
 python -m pip install -e .
-python -m unittest discover -s tests -v
 ```
 
-## Analysis
+Dependencies: NumPy, SciPy, pandas and Matplotlib. Python 3.10 or later is required.
 
-Pass complete-case, numeric inputs in the original intended analysis units. Do not supply a constant column. Encode confounders before analysis: binary indicators may use 0/1, nominal categories should use K-1 dummy columns (one reference category omitted), and ordinal variables may be coded numerically if a linear adjustment is intended. The package does not automatically dummy-code or infer categorical variables. Use unique column names and matching pandas indices.
+## Quick start
+
+Pass sample-aligned numerical data in the original analysis units:
+
+| Input | Shape | Description |
+| --- | --- | --- |
+| `X` | n × q | Exposures |
+| `M` | n × p | Mediators |
+| `Y` | n | One outcome |
+| `C` | n × t | Baseline covariates; optional (`None`) |
+
+Use unique variable names, matching row indices, finite values, and complete cases. Encode categorical covariates using reference-level dummy coding where appropriate. Do not add an intercept column; the package handles intercepts internally.
+
+The following code assumes that the four inputs have been prepared:
 
 ```python
 from hime import HIME
 
-model = HIME(lambda1=0.1, dag_threshold=0.05,
-             standardize_dag=True)
-model.fit(X, M, Y, C)  # n x q, n x p, n-vector, n x t (or None)
+model = HIME(
+    lambda1=0.1,
+    dag_threshold=0.05,
+    standardize_dag=True,
+    alpha=0.05,
+).fit(X, M, Y, C)
+
 results = model.summary()
-results.to_csv("hime_effects.csv", index=False)
-model.graph_support_.iloc[:-1, :-1].astype(int).to_csv("xm_support.csv")
-model.adjacency_.to_csv("estimated_dag.csv")
-model.plot_heatmap(binary=True, save_path="graph_support.png")
-model.plot_dag(save_path="graph_dag.svg")
+print(results.head())
 ```
 
-Standardization affects **only** graph learning, and happens **after** regressing each original X/M column on the original C with an intercept. With `standardize_dag=True`, all X/M residual columns are centered and scaled using their own sample SD (ddof=1), including residuals of originally binary variables. No binary exemption is applied. C is never standardized; Y never enters NOTEARS. `standardize_dag=False` disables scaling, but **not residualization or intercepts**.
+**Want a reproducible example?** Open [HIME_tutorial.ipynb](tutorials/HIME_tutorial.ipynb), which generates synthetic data and walks through fitting, visualization, interpretation and export. To run interactively:
 
-All regressions include an intercept, internally using one OLS helper. After residualization and optional residual scaling, NOTEARS is fitted and thresholded; the selected parent sets are then frozen. Refit X/M, fit Y on C and all X/M, and estimate the adjusted path coefficients on the original analysis scale. Influence functions use the same fitted regression residuals and full intercept design; the joint delta method accounts for covariance between path component estimates. No `center_data` option remains. Intercepts are nuisance parameters, not represented as edges.
+```bash
+python -m pip install jupyterlab
+jupyter lab tutorials/HIME_tutorial.ipynb
+```
+
+## Visualize the estimated graph
+
+```python
+import matplotlib.pyplot as plt
+
+model.plot_heatmap(binary=True)
+plt.show()
+
+model.plot_heatmap(binary=False)
+plt.show()
+
+model.plot_dag()
+plt.show()
+```
+
+<table>
+  <tr>
+    <td align="center" width="50%"><strong>Binary heatmap</strong><br><img src="docs/images/example_binary.png" alt="Binary adjacency heatmap" width="100%"></td>
+    <td align="center" width="50%"><strong>Signed heatmap</strong><br><img src="docs/images/example_signed.png" alt="Signed adjacency heatmap" width="100%"></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/example_dag.png" alt="Estimated hierarchical DAG for the synthetic tutorial example" width="100%">
+</p>
+
+*Example outputs use synthetic data (two exposures, two mediators, one outcome).*
+
+The binary heatmap displays selected graph support. The signed heatmap uses discrete colors for positive and negative refitted coefficients; color intensity does not encode coefficient magnitude. A selected edge with a coefficient exactly equal to zero is gray. In the DAG, arrow colors distinguish edge types, not signs or statistical significance. Rows in the matrices are children; columns are parents. The Y regression includes all X/M predictors by design, so its support is not selected by NOTEARS.
 
 ## Parameters
 
-| Argument | Default | Meaning |
+| Parameter | Default | Description |
 | --- | --- | --- |
-| lambda1 | 0.1 | L1 penalty for NOTEARS |
-| dag_threshold | 0.05 | Minimum absolute initial graph weight before refit |
-| max_iter | 100 | Maximum outer augmented-Lagrangian iterations |
-| h_tol | 1e-8 | Acyclicity tolerance |
-| rho_max | 1e16 | Penalty cap |
-| standardize_dag | True | Standardize all X/M residuals after adjustment, solely for graph learning |
-| alpha | 0.05 | Two-sided normal Wald CI level |
+| `lambda1` | 0.1 | L1 penalty in DAG learning |
+| `dag_threshold` | 0.05 | Absolute learned-weight cutoff, before refitting |
+| `standardize_dag` | True | Scale covariate-adjusted X/M residuals for graph learning only |
+| `alpha` | 0.05 | Significance level for two-sided confidence intervals and tests |
+| `max_iter` | 100 | Maximum outer optimization iterations |
+| `h_tol` | 1e-8 | Acyclicity tolerance |
+| `rho_max` | 1e16 | Augmented-Lagrangian penalty cap |
 
-The `center_data`, `dag_unscaled`, and `se_tol` options from previous development versions are removed. Remove them from existing calls. This change preserves the no-standardization workflow and fixed-graph inference; fresh standardized DAGs can differ from those learned by scaling before adjustment.
+After learning, the selected X/M graph is refitted using OLS on the input scale. Turning off `standardize_dag` disables residual scaling, not covariate adjustment or intercepts.
 
-## Results and graph reuse
+## Outputs
 
-`summary()` returns Type I, II and III estimates, path coefficients, standard errors, confidence bounds and nominal (unadjusted) p-values. Type II/III require that the intermediate exposure is a descendant of the initial exposure in the fitted DAG (including indirect directed paths), consistent with Section 3.1 of the manuscript. For other exposure pairs no component regressions are fitted: the effect, SE and CI endpoints are recorded as zero by convention, the p-value is unavailable, rejection is false, uncomputed downstream components are NA, and the status is `structural_zero`. These rows are hidden by default. To include them for a full Cartesian table, use `summary(include_structural_zeros=True)` or `results_`. Use `summary("Type I")` to select an effect type.
+| Interface | Returned object |
+| --- | --- |
+| `model.summary()` | Type I, II and III effect estimates, component coefficients, SEs, confidence intervals and nominal p-values |
+| `model.summary("Type I")` | One effect type (also accepts `"Type II"` or `"Type III"`) |
+| `model.graph_support_` | Labeled binary adjacency matrix |
+| `model.adjacency_` | Labeled original-scale refitted edge coefficients |
+| `model.plot_heatmap(binary=True)` | Binary adjacency figure |
+| `model.plot_heatmap(binary=False)` | Signed adjacency figure |
+| `model.plot_dag()` | Hierarchical arrow diagram |
 
-The component regressions, influence functions, product-rule variance estimators, and interval calculations are unchanged. Every strictly positive SE uses the original Wald formula, including small positive SEs under degenerate null configurations. A genuinely zero SE has status `zero_se` and no Wald p-value; an exactly zero effect with zero SE is not rejected. A nonzero effect with zero SE has undefined rejection. No absolute SE cutoff or variance floor is imposed. These choices are conditional on the learned/supplied graph; a graph-implied zero is not empirical proof of a population zero. At alpha=.05 the CI uses 1.96 as in the manuscript. Always interpret inference under the manuscript's identification, adjustment-set and asymptotic regularity assumptions; graph selection uncertainty is not fully accounted for. Binary variables used as regression responses are fitted by OLS (linear probability models); support for such numerical inputs is not a general theoretical guarantee for mixed discrete/continuous causal models.
+Export the results and save figures:
 
-`graph_support_` (binary) and `adjacency_` (original-scale edge coefficients) are DataFrames with children in rows and parents in columns. The outcome regression includes all X/M; Y does not participate in NOTEARS. Thresholding is applied before refit, not on the original-scale refitted coefficients. Plots filter only their display and do not change the fitted graph or effects.
+```python
+model.summary().to_csv("hime_effects.csv", index=False)
+model.adjacency_.to_csv("estimated_dag.csv")
+model.graph_support_.astype(int).to_csv("graph_support.csv")
 
-To reproduce an analysis conditional on a saved graph, supply the X/M support:
+model.plot_heatmap(binary=True, save_path="graph_support.png")
+model.plot_heatmap(binary=False, save_path="graph_signed.png")
+model.plot_dag(save_path="graph_dag.svg")
+```
+
+Type II and III rows that violate the fitted exposure ancestry are hidden by default. Use `model.summary(include_structural_zeros=True)` for a complete table, including graph-implied zeros. A genuine zero SE has no defined Wald p-value. Full inference conventions and graph reuse are documented in [method notes](docs/method_notes.md).
+
+## Reuse an estimated X/M graph
+
 ```python
 import pandas as pd
 
-S = pd.read_csv("xm_support.csv", index_col=0)
-other = HIME().fit(X, M, Y, C, dag_support=S)
+model.graph_support_.iloc[:-1, :-1].astype(int).to_csv("xm_support.csv")
+support = pd.read_csv("xm_support.csv", index_col=0)
+refitted = HIME().fit(X, M, Y, C, dag_support=support)
 ```
-The matrix must have exactly matching X/M names and order, no loops, no M-to-X edges, and no cycles. Supplied support skips graph learning; coefficients and inference are recomputed with intercepts. Save both support and the software/data preprocessing configuration for reproducibility.
 
-NOTEARS optimization is nonconvex and can be numerically sensitive even to tiny floating-point differences. Do not tune the threshold to recover historical results. Separate graph-relearning comparisons from fixed-graph regression/inference checks.
+Supplying the X/M support bypasses graph learning and refits the same selected parent sets. Labels and order must match X and M.
+
+## Statistical considerations
+
+H-IME is developed for the hierarchical LSEM. Causal interpretation requires the identification assumptions in the manuscript; an observationally learned DAG does not by itself establish a causal ordering. Inference is conditional on the estimated or supplied adjustment structure and does not fully account for DAG selection. Outputs use nominal p-values. Binary responses, if supplied, are treated as numerical outcomes in OLS rather than modeled with a general mixed-data causal model. See [method notes](docs/method_notes.md) for further limitations, numerical considerations, and zero-SE handling.
 
 ## Development
 
+Run the unit tests from the repository root:
+
 ```bash
-python examples/quickstart.py
 python -m unittest discover -s tests -v
 ```
 
-Tests check explicit-intercept OLS, residual-first standardization, scaling of originally binary X/M residuals, covariate recoding invariance, and scale/translation invariance with a fixed graph. Original simulations and protected data are not package features. Use a separate, private analysis directory for paper-specific verification outputs.
+## Citation and attribution
 
-## Attribution
-
-The constrained optimizer adapts NOTEARS (Zheng et al., 2018), and H-IME builds on the IME literature. Manuscript citation, complete author list, software provenance and licensing review are pending before public distribution. No new license is asserted by this private development update.
+H-IME manuscript citation and licensing information will be finalized before public release. The constrained graph learning implementation adapts NOTEARS (Zheng et al., 2018). Source and licensing review are pending; no new license is asserted here.

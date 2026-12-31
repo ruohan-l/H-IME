@@ -113,7 +113,31 @@ plt.show()
 
 *Example outputs use synthetic data (two exposures, two mediators, one outcome).*
 
-The binary heatmap displays selected graph support. The signed heatmap uses discrete colors for positive and negative refitted coefficients; color intensity does not encode coefficient magnitude. A selected edge with a coefficient exactly equal to zero is gray. In the DAG, arrow colors distinguish edge types, not signs or statistical significance. Rows in the matrices are children; columns are parents. The Y regression includes all X/M predictors by design, so its support is not selected by NOTEARS.
+The binary heatmap displays selected graph support. The signed heatmap uses discrete colors for positive and negative refitted coefficients; color intensity does not encode coefficient magnitude. A selected edge with a coefficient exactly equal to zero is gray. In the DAG, arrow colors distinguish edge types, not signs or statistical significance. Rows in the matrices are children; columns are parents. 
+
+### Outcome-edge filtering
+
+The outcome regression includes all exposures and mediators, adjusting for baseline covariates. By default, edges from exposures and mediators to the outcome are displayed only when their corresponding regression coefficients have a two-sided p-value below 0.05.
+
+The parameter `y_p_threshold` controls this threshold for both heatmaps and DAG visualization.
+
+```python
+# Default threshold (p < 0.05)
+model.plot_heatmap(binary=True)
+model.plot_heatmap(binary=False)
+model.plot_dag()
+
+# Custom threshold (p < 0.01)
+model.plot_dag(y_p_threshold=0.01)
+
+# Disable p-value filtering
+model.plot_dag(y_p_threshold=None)
+
+# Inspect outcome regression p-values
+print(model.y_pvalues_)
+```
+
+This filtering applies only to edges pointing to the outcome. Edges among exposures and mediators remain determined by DAG learning. Filtering affects visualization only and does not change the estimated adjacency matrix, mediation effect estimates, or statistical inference.
 
 ## Parameters
 

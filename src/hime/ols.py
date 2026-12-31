@@ -16,6 +16,17 @@ class OLSResult:
     _q: np.ndarray
     _r: np.ndarray
 
+    def slope_pvalues(self):
+        """Two-sided classical OLS t tests, excluding the intercept."""
+        from scipy.stats import t
+        k = self._r.shape[0]
+        df = self.residuals.size - k
+        sigma = np.linalg.norm(self.residuals) / np.sqrt(df)
+        inv_r = np.linalg.solve(self._r, np.eye(k))
+        se = sigma * np.linalg.norm(inv_r[1:], axis=1)
+        stat = np.divide(self.slopes, se, out=np.full_like(se, np.nan), where=se > 0)
+        return 2 * t.sf(np.abs(stat), df)
+
     def coefficient_if(self, index):
         """Slope and observation-wise IF for W=(1, predictors), Eq. (24)."""
         if not 0 <= index < len(self.slopes):

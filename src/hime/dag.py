@@ -196,7 +196,7 @@ def _estimate_xm_dag(C, X, M, *, lambda1=0.1, dag_threshold=0.05,
 
 def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
                  max_iter=100, h_tol=1e-8, rho_max=1e16,
-                 standardize_dag=False, dag_support=None, return_support=False):
+                 standardize_dag=False, dag_support=None, return_support=False, return_outcome_fit=False):
     """Return the original-scale weighted graph B[child, parent].
 
     C, X, M, Y are original analysis-scale arrays.
@@ -236,6 +236,8 @@ def estimate_dag(C, X, M, Y, *, lambda1=0.1, dag_threshold=0.05,
     support = np.zeros((d + 1, d + 1), dtype=bool)
     support[:d, :d] = support_xm
     support[d, :d] = True
+    if return_outcome_fit:
+        return B, support, outcome_fit
     return (B, support) if return_support else B
 
 

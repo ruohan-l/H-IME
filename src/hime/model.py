@@ -66,11 +66,11 @@ class HIME:
             tuple(names[:-1])
             if dag_support is None and self.standardize_dag else ()
         )
-        B, support = estimate_dag(
+        B, support, outcome_fit = estimate_dag(
             C, X, M, Y, lambda1=self.lambda1, dag_threshold=self.dag_threshold,
             max_iter=self.max_iter, h_tol=self.h_tol, rho_max=self.rho_max,
             standardize_dag=self.standardize_dag, dag_support=dag_support,
-            return_support=True)
+            return_support=True, return_outcome_fit=True)
         if not np.isfinite(B).all():
             raise FloatingPointError("Estimated graph contains nonfinite coefficients")
         if not is_acyclic(support):
@@ -150,6 +150,8 @@ class HIME:
         self.n_samples_ = X.shape[0]
         self.n_exposures_, self.n_mediators_ = q, p
         self.node_names_ = names
+        self.y_pvalues_ = pd.Series(outcome_fit.slope_pvalues()[-(q + p):],
+                                    index=names[:-1], name="y_p_value")
         self.adjacency_ = pd.DataFrame(B, index=names, columns=names)
         self.adjacency_.index.name = "child"
         self.adjacency_.columns.name = "parent"
@@ -184,23 +186,40 @@ class HIME:
             result = result.loc[result.inference_status != "structural_zero"]
         return result.copy()
 
-    def plot_heatmap(self, **kwargs):
-        """Return a binary or signed adjacency heatmap."""
+    def _plot_matrices(self, threshold):
         self._check_fitted()
+        weights = self.adjacency_.copy()
+        support = self.graph_support_.copy()
+        if threshold is not None:
+            from numbers import Real
+            if isinstance(threshold, bool) or not isinstance(threshold, Real) or not 0 < threshold <= 1:
+                raise ValueError("y_p_threshold must be in (0, 1] or None")
+            pvals = self.y_pvalues_.to_numpy()
+            hidden = np.flatnonzero(~np.isfinite(pvals) | (pvals >= threshold))
+            weights.iloc[-1, hidden] = 0.0
+            support.iloc[-1, hidden] = False
+        return weights, support
+
+    def plot_heatmap(self, *, y_p_threshold=0.05, **kwargs):
+        """Return a binary or signed adjacency heatmap."""
+        weights, support_mask = self._plot_matrices(y_p_threshold)
         from .plotting import plot_heatmap
 
         return plot_heatmap(
-            self.adjacency_,
+            weights,
             self.n_exposures_,
             self.n_mediators_,
-            support=self.graph_support_,
+            support=support_mask,
             support_tol=self._tol,
             **kwargs
         )
 
-    def plot_dag(self, **kwargs):
-        """Return an arrow visualization Figure."""
-        self._check_fitted()
+    def plot_dag(self, *, y_p_threshold=0.05, **kwargs):
+        """Return an arrow visualization Figure.
+
+        Show incoming Y edges with OLS p < y_p_threshold. None disables filtering.
+        """
+        weights, support_mask = self._plot_matrices(y_p_threshold)
         from .plotting import plot_dag
-        return plot_dag(self.adjacency_, self.n_exposures_, self.n_mediators_,
+        return plot_dag(weights, self.n_exposures_, self.n_mediators_,
                         support_tol=self._tol, **kwargs)
